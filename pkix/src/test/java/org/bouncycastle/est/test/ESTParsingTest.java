@@ -6,6 +6,10 @@ import java.util.Collection;
 import junit.framework.TestCase;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1String;
+import org.bouncycastle.asn1.DERNull;
+import org.bouncycastle.asn1.DERSet;
+import org.bouncycastle.asn1.est.AttrOrOID;
+import org.bouncycastle.asn1.est.CsrAttrs;
 import org.bouncycastle.asn1.pkcs.Attribute;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -13,6 +17,7 @@ import org.bouncycastle.asn1.x9.X9ObjectIdentifiers;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.selector.X509CertificateHolderSelector;
 import org.bouncycastle.cmc.SimplePKIResponse;
+import org.bouncycastle.cms.test.CMSTestUtil;
 import org.bouncycastle.est.CSRAttributesResponse;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.util.Store;
@@ -189,6 +194,71 @@ public class ESTParsingTest
         assertFalse(response.isAttribute(new ASN1ObjectIdentifier("1.3.6.1.1.1.1.22")));
         assertTrue(response.isAttribute(new ASN1ObjectIdentifier("2.999.1")));
         assertTrue(response.isAttribute(new ASN1ObjectIdentifier("2.999.2")));
+    }
+
+    /**
+     * The requirement index is built from the response as soon as it is parsed, so a response whose
+     * OIDs all share one hash code must still index in linear time.
+     */
+    public void testCollidingRequirementsStayLinear()
+        throws Exception
+    {
+        ASN1ObjectIdentifier[] oids = CMSTestUtil.collidingOIDs(15);
+        int n = oids.length;
+        for (int i = 1; i != n; i++)
+        {
+            assertEquals(oids[0].hashCode(), oids[i].hashCode());
+        }
+
+        final byte[] large = collidingCsrAttrs(oids, n);
+        final byte[] small = collidingCsrAttrs(oids, n / 8);
+
+        CSRAttributesResponse response = new CSRAttributesResponse(large);
+
+        assertEquals(n, response.getRequirements().size());
+        assertTrue(response.getRequirements().contains(oids[n / 2]));
+        assertTrue(response.hasRequirement(oids[0]));
+        assertFalse(response.isAttribute(oids[0]));
+        assertTrue(response.hasRequirement(oids[n - 1]));
+        assertTrue(response.isAttribute(oids[n - 1]));
+        assertFalse(response.hasRequirement(PKCSObjectIdentifiers.pkcs_9_at_challengePassword));
+        assertFalse(response.isAttribute(PKCSObjectIdentifiers.pkcs_9_at_challengePassword));
+
+        CMSTestUtil.assertLinearGrowth("CSRAttributesResponse", new CMSTestUtil.Timed()
+        {
+            public void run()
+                throws Exception
+            {
+                new CSRAttributesResponse(small).getRequirements();
+            }
+        }, new CMSTestUtil.Timed()
+        {
+            public void run()
+                throws Exception
+            {
+                new CSRAttributesResponse(large).getRequirements();
+            }
+        });
+    }
+
+    private static byte[] collidingCsrAttrs(ASN1ObjectIdentifier[] oids, int n)
+        throws Exception
+    {
+        // plain OIDs and attributes alternate: the index holds both under their OID
+        AttrOrOID[] attrOrOIDs = new AttrOrOID[n];
+        for (int i = 0; i != n; i++)
+        {
+            if ((i & 1) == 0)
+            {
+                attrOrOIDs[i] = new AttrOrOID(oids[i]);
+            }
+            else
+            {
+                attrOrOIDs[i] = new AttrOrOID(new Attribute(oids[i], new DERSet(DERNull.INSTANCE)));
+            }
+        }
+
+        return new CsrAttrs(attrOrOIDs).getEncoded();
     }
 
     public void testParsingSimpleEnrolRequest()
